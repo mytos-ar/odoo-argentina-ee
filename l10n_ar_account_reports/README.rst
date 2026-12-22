@@ -6,9 +6,9 @@
 
 .. |icon| image:: https://raw.githubusercontent.com/ingadhoc/maintainer-tools/master/resources/adhoc-icon.png
 
-.. image:: https://img.shields.io/badge/license-AGPL--3-blue.png
-   :target: https://www.gnu.org/licenses/agpl
-   :alt: License: AGPL-3
+.. image:: https://img.shields.io/badge/license-LGPL--3-blue.png
+   :target: https://www.gnu.org/licenses/lgpl
+   :alt: License: LGPL-3
 
 ============================================
 Accounting Reports with Accounting Documents
@@ -53,6 +53,8 @@ Archivos para declaración de impuestos
 * MISIONES: https://atmisiones.gob.ar/agentes-de-retencion-y-percepcion/ (ingresar en "https://atmisiones.gob.ar/", abajo a la derecha hacer click en "Guías y Manuales de Usuario" luego en "Manuales de Usuarios" finalmente en "Agentes Ret/Percep") --> hacer click en "AG IIBB -Instructivo del Formato Archivo carga DDJJ Retenciones desde 01-06-2023" y "AG IIBB -Instructivo del Formato Archivo carga DDJJ Percepción desde 01-06-2023".
             Correo DGR: mesadeayuda@tsgroup.com.ar
 
+* SALTA: especificación en doc/Salta/Informacion General SIPOT.pdf (aplicativo SIPOT 3.3 de la Dirección General de Rentas de Salta), en la página 18, bajo el título "Formulario F912 ó F906 Declaración Jurada Informativa Mensual Agente de Percepción Actividades Económicas". Se implementó solo el TXT de percepciones (F912), con registros de 140 caracteres. No incluye retenciones (F914). Los comprobantes que no son factura, nota de crédito ni nota de débito A, B o C se informan como OTRO.
+
 * SIRCAR: especificación en /doc/sircar
 
 * SIFERE: especificación en /doc/sifere
@@ -80,6 +82,12 @@ This module automatically:
 #. Adds the "Cheques a fecha" menu under Accounting → Reporting → Legal Statements
 
 Some tax returns need configuration, described below.
+
+**SIFERE: SIRTAC and SIRCIP suffered taxes:**
+
+The module creates two tax groups for companies with the "Responsable Inscripto" or "Exento" chart of accounts: "Ret/Perc Sirtac sufrida" and "Percepciones Sircip sufrida" (ARCA tribute code "07"). Taxes with no "Jurisdicción" in a tax group whose name contains "Sirtac" or "Sircip" (upper or lower case) go to the SIFERE report in three lines of their own: "Retenciones de Venta SIRTAC", "Percepciones de Compra SIRTAC" and "Percepciones de Compra SIRCIP". They are also included in the SIFERE TXT files, with jurisdiction code "000".
+
+If a SIRTAC or SIRCIP tax is in another tax group, go to Accounting → Configuration → Taxes, open the tax and, in "Opciones avanzadas", set the right tax group and leave "Jurisdicción" empty.
 
 **SIRE (Agente) tax return:**
 

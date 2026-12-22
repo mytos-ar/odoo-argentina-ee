@@ -5,7 +5,7 @@ from odoo import _, fields, models
 from odoo.exceptions import RedirectWarning, UserError
 from odoo.tools.float_utils import float_round
 
-from .helpers import format_amount, get_standard_lines_domain
+from .helpers import format_amount, get_standard_lines_domain, get_tax_rate, remove_accents_and_dieresis
 
 
 class L10n_ArCabaReportHandler(models.AbstractModel):
@@ -55,7 +55,8 @@ class L10n_ArCabaReportHandler(models.AbstractModel):
     def _caba_get_txt_files(self, options, refund=False):
         """Returns CABA txt content"""
         move_lines = self._caba_get_txt_lines(options, refund=refund)
-        return "".join(self._get_caba_txt_content(move_lines)).encode("ISO-8859-1", "ignore")
+        # keep the encoding used up to 17.0
+        return "".join(self._get_caba_txt_content(move_lines)).encode("utf-8")
 
     def _caba_get_txt_lines(self, options, refund=False):
         state = options.get("all_entries") and "all" or "posted"
@@ -70,8 +71,12 @@ class L10n_ArCabaReportHandler(models.AbstractModel):
             ("tax_line_id.l10n_ar_state_id.code", "=", "C"),
             ("tax_line_id.l10n_ar_state_id.country_id.code", "=", "AR"),
             "|",
+            "&",
+            ("tax_line_id.is_withholding_tax", "=", False),
             ("tax_line_id.type_tax_use", "=", "sale"),
-            ("tax_line_id.l10n_ar_withholding_payment_type", "=", "supplier"),
+            "&",
+            ("tax_line_id.is_withholding_tax", "=", True),
+            ("tax_line_id.type_tax_use", "=", "purchase"),
         ] + self._caba_get_lines_domain(options, refund)
         return self.env["account.move.line"].search(domain)
 
@@ -89,7 +94,7 @@ class L10n_ArCabaReportHandler(models.AbstractModel):
         for line in move_lines.filtered("amount_currency").sorted("date"):
             content = ""
 
-            company_currency = self.env.company.currency_id
+            company_currency = line.company_currency_id
             backward_comp_is_installed = self.env["ir.module.module"].search(
                 [
                     ("name", "=", "l10n_ar_account_reports_backward_comp"),
@@ -100,7 +105,8 @@ class L10n_ArCabaReportHandler(models.AbstractModel):
             payment = line.payment_id
             # implementamos esto que teniamos en agip para obtener alicuota de rectificativa
             date = line.move_id._found_related_invoice().date or line.date
-            tax = line._get_settlement_tax(date=date)
+            # only for the refunds TXT: migrated partner aliquots may not cover the date of the credited invoice
+            tax = line._get_settlement_tax(date=date, nearest_period=line.move_id.move_type == "out_refund")
             partner = line.partner_id
             internal_type = line.l10n_latam_document_type_id.internal_type
 
@@ -111,19 +117,19 @@ class L10n_ArCabaReportHandler(models.AbstractModel):
                         partner_name=partner.name,
                         partner_id=partner.id,
                     ),
-                    action=partner.get_formview_action(),
+                    action=partner.get_record_default_action(),
                     button_text=_("Edit contact"),
                 )
-            alicuot = tax.amount
+            alicuot = get_tax_rate(tax)
 
             ret_perc_applied = False
             es_percepcion = False
             # 1 - Tipo de Operación
-            if tax.type_tax_use in ["sale", "purchase"]:
+            if not tax.is_withholding_tax and tax.type_tax_use in ["sale", "purchase"]:
                 # tax.amount_type == 'partner_tax':
                 es_percepcion = True
                 content = "2"
-            elif tax.l10n_ar_withholding_payment_type in ["customer", "supplier"]:
+            elif tax.is_withholding_tax:
                 # tax.withholding_type == 'partner_tax':
                 content = "1"
 
@@ -172,11 +178,9 @@ class L10n_ArCabaReportHandler(models.AbstractModel):
                         line, alicuot, backward_comp_is_installed, payment, company_currency
                     )
                 elif line.move_id.is_invoice():
-                    base_lines, _tax_lines = line.move_id._get_rounded_base_and_tax_lines()
-                    amounts = line.move_id._l10n_ar_get_amounts(base_lines=base_lines)
                     # segun especificacion el iva solo se reporta para estos
                     if line.l10n_latam_document_type_id.l10n_ar_letter in ["A", "M"]:
-                        vat_amount = amounts["vat_amount"]
+                        vat_amount = line.move_id._l10n_ar_get_vat_company_amounts()["vat_amount"]
                     else:
                         vat_amount = 0.0
 
@@ -206,11 +210,8 @@ class L10n_ArCabaReportHandler(models.AbstractModel):
 
                 # 10 - Tipo de documento del Retenido
                 # vat
-                if partner.l10n_latam_identification_type_id.name not in [
-                    "CUIT",
-                    "CUIL",
-                    "CDI",
-                ]:
+                # ARCA codes (catalogue A4): 80 CUIT, 86 CUIL, 87 CDI.
+                if partner.l10n_ar_afip_code not in ["80", "86", "87"]:
                     raise RedirectWarning(
                         message=_(
                             'The contact "%(partner_name)s" (id %(partner_id)s) must have the identification type'
@@ -218,11 +219,11 @@ class L10n_ArCabaReportHandler(models.AbstractModel):
                             partner_name=partner.name,
                             partner_id=partner.id,
                         ),
-                        action=partner.get_formview_action(),
+                        action=partner.get_record_default_action(),
                         button_text=_("Edit contact"),
                     )
-                doc_type_mapping = {"CUIT": "3", "CUIL": "2", "CDI": "1"}
-                content += doc_type_mapping[partner.l10n_latam_identification_type_id.name]
+                doc_type_mapping = {"80": "3", "86": "2", "87": "1"}
+                content += doc_type_mapping[partner.l10n_ar_afip_code]
 
                 # 11 - Nro de documento del Retenido
                 content += str(partner._get_id_number_sanitize())
@@ -237,7 +238,7 @@ class L10n_ArCabaReportHandler(models.AbstractModel):
                             partner_name=partner.name,
                             partner_id=partner.id,
                         ),
-                        action=partner.get_formview_action(),
+                        action=partner.get_record_default_action(),
                         button_text=self.env._("Edit contact"),
                     )
 
@@ -275,7 +276,9 @@ class L10n_ArCabaReportHandler(models.AbstractModel):
                     )
 
                 # 15 - Razón Social del Retenido
-                content += f"{partner.name:30.30}"
+                # ASCII only: a multibyte char in UTF-8 would shift the fixed-width columns
+                partner_name = remove_accents_and_dieresis(partner.name or "").encode("ascii", "ignore").decode()
+                content += f"{partner_name:30.30}"
 
                 # 16 - Importe otros conceptos
                 content += format_amount(other_taxes_amount, 16, 2, ",")
@@ -411,7 +414,7 @@ class L10n_ArCabaReportHandler(models.AbstractModel):
                     ("company_id", "=", payment.company_id.id),
                     ("partner_id", "=", payment.partner_id.id),
                     ("id", "!=", payment.id),
-                    ("state", "in", ["paid", "in_process"]),
+                    ("state", "in", ["paid", "reconciled"]),
                 ]
             )
             if related_payments:

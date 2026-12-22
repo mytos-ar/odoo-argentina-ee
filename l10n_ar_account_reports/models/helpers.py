@@ -1,11 +1,39 @@
 import re
 import unicodedata
 
-from odoo.tools import ustr
+from odoo.addons.l10n_ar.tools.partner_identifiers import AR_CUIT_AFIP_CODE
 
 #########
 # helpers
 #########
+
+
+def is_identified_with_cuit(partner):
+    """Whether the partner is identified with a CUIT, the only document some files take.
+
+    Same rule as ``res.partner.ensure_vat()`` (``l10n_ar/models/res_partner.py``): the ARCA code
+    of its identification is the CUIT one, and the number is set. The reports do not call
+    ``ensure_vat`` because it raises on the first partner, and they report every offending
+    document at once.
+    """
+    return partner.l10n_ar_afip_code == AR_CUIT_AFIP_CODE and bool(partner.vat)
+
+
+# SIRTAC and SIRCIP suffered taxes have no state: they are found by their tax group name.
+# Import dispatches (66/67) never carry them, so they are left out.
+SIRTAC_SIRCIP_DOMAIN = [
+    "&",
+    "&",
+    "&",
+    ("tax_line_id.l10n_ar_state_id", "=", False),
+    ("tax_line_id.country_code", "=", "AR"),
+    "|",
+    ("tax_line_id.tax_group_id.name", "ilike", "Sirtac"),
+    ("tax_line_id.tax_group_id.name", "ilike", "Sircip"),
+    "|",
+    ("l10n_latam_document_type_id", "=", False),
+    ("l10n_latam_document_type_id.code", "not in", ["66", "67"]),
+]
 
 
 def format_amount(amount, padding=15, decimals=2, sep=""):
@@ -19,8 +47,23 @@ def format_amount(amount, padding=15, decimals=2, sep=""):
     return res
 
 
+def get_tax_rate(tax):
+    """Rate of a tax as the files report it: always positive.
+
+    Since 20.0 a withholding tax carries a negative ``amount``
+    (``l10n_account_withholding_tax/models/account_tax.py``,
+    ``_onchange_is_withholding_tax``), while a perception keeps it positive.
+    The fiscal files report the rate without a sign, as in 19.
+    """
+    return abs(tax.amount)
+
+
 def get_line_tax_base(move_line):
-    return sum(move_line.move_id.line_ids.filtered(lambda x: move_line.tax_line_id in x.tax_ids).mapped("balance"))
+    tax = move_line.tax_line_id
+    # Perceptions over part of the base (Santa Fe CM ratio) report the base stored when posting.
+    if tax and tax._l10n_ar_get_perception_base_factor() != 1.0:
+        return move_line.tax_base_amount
+    return sum(move_line.move_id.line_ids.filtered(lambda x: tax in x.tax_ids).mapped("balance"))
 
 
 def validate_document_numbers(move_lines):
@@ -66,7 +109,7 @@ def get_pos_and_number(full_number):
 def remove_accents_and_dieresis(input_str):
     """Suboptimal-but-better-than-nothing way to replace accented or dieresis-containing
     latin letters by an ASCII equivalent."""
-    input_str = ustr(input_str)
+    input_str = str(input_str)
     nkfd_form = unicodedata.normalize("NFKD", input_str)
     return "".join([c for c in nkfd_form if not unicodedata.combining(c)])
 

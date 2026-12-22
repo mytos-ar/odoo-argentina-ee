@@ -19,7 +19,7 @@
 ##############################################################################
 {
     "name": "Backward compatibility for tax Settlements on Argentina",
-    "version": "19.0.1.0.0",
+    "version": "20.0.1.0.0",
     "category": "Accounting",
     "author": "ADHOC SA",
     "website": "www.adhoc.com.ar",
@@ -30,9 +30,10 @@
         "l10n_ar_account_reports",
     ],
     "data": [],
+    "post_init_hook": "post_init_hook",
     "demo": [],
     "test": [],
-    "installable": False,
+    "installable": True,
     "auto_install": True,
     "application": False,
 }

@@ -6,7 +6,13 @@ from odoo import _, fields, models
 from odoo.exceptions import UserError
 from odoo.tools.float_utils import float_round
 
-from .helpers import format_amount, get_pos_and_number, get_standard_lines_domain, validate_document_numbers
+from .helpers import (
+    SIRTAC_SIRCIP_DOMAIN,
+    format_amount,
+    get_pos_and_number,
+    get_standard_lines_domain,
+    validate_document_numbers,
+)
 
 
 class L10n_ArSifereReportHandler(models.AbstractModel):
@@ -82,13 +88,25 @@ class L10n_ArSifereReportHandler(models.AbstractModel):
                 )
             )
         domain = [
+            "|",
             ("tax_line_id.l10n_ar_state_id.country_id.code", "=", "AR"),
+            *SIRTAC_SIRCIP_DOMAIN,
         ] + get_standard_lines_domain(self.env["account.report"].get_report_company_ids(options), options)
 
         if file_type == "ret":
-            domain += [("tax_line_id.l10n_ar_withholding_payment_type", "=", "customer")]
+            domain += [
+                "&",
+                ("tax_line_id.is_withholding_tax", "=", True),
+                ("tax_line_id.type_tax_use", "=", "sale"),
+                # Stateless withholdings only come from SIRTAC: SIRCIP has perceptions only
+                "|",
+                ("tax_line_id.l10n_ar_state_id", "!=", False),
+                ("tax_line_id.tax_group_id.name", "ilike", "Sirtac"),
+            ]
         elif file_type == "perc":
             domain += [
+                "&",
+                ("tax_line_id.is_withholding_tax", "=", False),
                 ("tax_line_id.type_tax_use", "=", "purchase"),
                 "|",
                 ("l10n_latam_document_type_id", "=", False),
@@ -114,7 +132,12 @@ class L10n_ArSifereReportHandler(models.AbstractModel):
 
         lines = []
         desp_imp = []
-        for line in move_lines.filtered("amount_currency").sorted(key=lambda r: r.date, reverse=True):
+        # same order as v18 (lines grouped by tax, then date and number descending)
+        sorted_lines = move_lines.filtered("amount_currency").sorted(
+            key=lambda r: (r.date, r.move_name or "", -r.id), reverse=True
+        )
+        sorted_lines = sorted_lines.sorted(key=lambda r: (r.tax_line_id.sequence, r.tax_line_id.id))
+        for line in sorted_lines:
             content = ""
 
             if file_type == "despachos":
@@ -131,6 +154,7 @@ class L10n_ArSifereReportHandler(models.AbstractModel):
             line.partner_id.ensure_vat()
 
             tax = line._get_settlement_tax()
+            # SIRTAC and SIRCIP taxes have no state and go with jurisdiction code 000
             content = tax.l10n_ar_state_id.jurisdiction_code or "000"
             content += line.partner_id.l10n_ar_formatted_vat
             content += fields.Date.from_string(line.date).strftime("%d/%m/%Y")
@@ -145,8 +169,9 @@ class L10n_ArSifereReportHandler(models.AbstractModel):
 
                 # el numero de la retencion
                 pos, number = get_pos_and_number(line.name)
-                content += f"{pos:>04s}"
-                content += f"{number:>016s}"
+                # fixed width: 4 digits for the pos and 16 for the number
+                content += f"{pos[-4:]:>04s}"
+                content += f"{number[-16:]:>016s}"
             else:
                 document_parts = move._l10n_ar_get_document_number_parts(
                     move.l10n_latam_document_number, move.l10n_latam_document_type_id.code
